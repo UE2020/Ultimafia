@@ -30,8 +30,7 @@ window.__forumReply = { requests: [], alerts: [], getDelays: [] };
 function threadData(id, page = 1) {
   return {
     id, title: "Forum inline reply fixture " + id, content: "Original post. Reply below the selected post.",
-    author: id === "edit-fixture" ? { ...author, id: user.id, name: user.name } : author,
-    board: { id: "board1", name: "Fixture board", rank: 0 }, postDate: Date.now() - 60000,
+    author, board: { id: "board1", name: "Fixture board", rank: 0 }, postDate: Date.now() - 60000,
     page, pageCount: 2, replyCount: 3, voteCount: 0, vote: 0, viewCount: 1,
     locked, restricted, isMuted: muted, isAllowedPoster: false, deleted: false,
     rosterUsers: [{ user: { id: "mention", name: "MentionCandidate" } }], tagPresets: [], mutedTags: [], subscribers: [], subscriberUsers: [],
@@ -75,7 +74,6 @@ axios.post = async (url, body) => {
 function Fixture() {
   const navigate = useNavigate();
   const [visible, setVisible] = useState(true);
-  const [canEdit, setCanEdit] = useState(true);
   const [alerts, setAlerts] = useState([]);
   const [generation, setGeneration] = useState(0);
   const siteInfo = { roles: {}, emojis: {}, emotes: {}, stickers: {}, showAlert(message) {
@@ -83,8 +81,7 @@ function Fixture() {
   } };
   function remount() { setGeneration((value) => value + 1); }
   return (
-    <SiteInfoContext.Provider value={siteInfo}>
-      <UserContext.Provider value={{ ...user, perms: { ...user.perms, editPost: canEdit } }}>
+    <SiteInfoContext.Provider value={siteInfo}><UserContext.Provider value={user}>
       <div style={{ padding: 20, textAlign: "justify" }}>
         <h1>Forum reply fixture — no live posts</h1>
         <div style={{ background: "#222" }}>
@@ -101,7 +98,6 @@ function Fixture() {
           <Button onClick={() => { locked = !locked; remount(); }}>Toggle locked</Button>
           <Button onClick={() => { muted = !muted; remount(); }}>Toggle muted</Button>
           <Button onClick={() => { restricted = !restricted; remount(); }}>Toggle restricted</Button>
-          <Button onClick={() => setCanEdit((value) => !value)}>Toggle edit permission</Button>
         </div>
         {alerts.map((message, index) => <div role="alert" key={index}>{message}</div>)}
         {visible && <div className="forums"><Routes><Route path="/community/forums/thread/:threadId"

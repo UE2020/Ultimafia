@@ -575,23 +575,24 @@ export function Header({ setShowAnnouncementTemporarily }) {
   );
 }
 
-export function InGameWarning() {
+function InGameWarning() {
   const { width } = useContext(SiteSidebarContext);
   const user = useContext(UserContext);
   const errorAlert = useErrorAlert();
   const isPhoneDevice = useIsPhoneDevice();
-  const [leaveGameId, setLeaveGameId] = useState(null);
+  const [leaveDialogOpen, setLeaveDialogOpen] = useState(false);
 
   useEffect(() => {
-    setLeaveGameId(null);
+    setLeaveDialogOpen(false);
   }, [user.inGame]);
 
   function onGameLeave() {
-    if (!leaveGameId || leaveGameId !== user.inGame) return;
-    setLeaveGameId(null);
+    setLeaveDialogOpen(false);
     axios
-      .post("/api/game/leave", { gameId: leaveGameId })
-      .then(() => user.refreshGameMembership())
+      .post("/api/game/leave")
+      .then(() => {
+        user.setInGame(null);
+      })
       .catch(errorAlert);
   }
 
@@ -625,7 +626,7 @@ export function InGameWarning() {
         >
           Return
         </Button>
-        <Button onClick={() => setLeaveGameId(user.inGame)} size="small" sx={{ flex: "1" }}>
+        <Button onClick={() => setLeaveDialogOpen(true)} size="small" sx={{ flex: "1" }}>
           Leave
         </Button>
       </Stack>
@@ -662,8 +663,8 @@ export function InGameWarning() {
         </Snackbar>
       )}
       <LeaveGameDialog
-        open={leaveGameId !== null && leaveGameId === user.inGame}
-        onClose={() => setLeaveGameId(null)}
+        open={leaveDialogOpen && user.inGame !== null}
+        onClose={() => setLeaveDialogOpen(false)}
         onConfirm={onGameLeave}
         warningMessage="Leaving while your participation is still required may result in a penalty."
       />

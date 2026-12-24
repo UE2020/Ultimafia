@@ -37,7 +37,6 @@ function establishGameConn(port) {
 
   socket.on("connected", (capabilities) => {
     socket.canCreateGames = false;
-    socket.legacyLeave = !capabilities?.leaveRequestIds;
     socket.send("authAsServer", process.env.LOAD_BALANCER_KEY);
     // Old games processes do not acknowledge authentication. WebSocket ordering
     // delivers authAsServer before any createGame, which still checks isServer.
@@ -81,20 +80,19 @@ function establishGameConn(port) {
     else results.reject(new Error(info.error));
   });
 
-  socket.on("gameLeft", (requestId) => {
-    const leaveResults = waiting[requestId];
+  socket.on("gameLeft", (userId) => {
+    const leaveResults = waiting[userId];
     if (!leaveResults) return;
 
-    delete waiting[requestId];
+    delete waiting[userId];
     leaveResults.resolve();
   });
 
   socket.on("gameLeaveError", (info) => {
-    const requestId = info.requestId || info.userId;
-    const leaveResults = waiting[requestId];
+    const leaveResults = waiting[info.userId];
     if (!leaveResults) return;
 
-    delete waiting[requestId];
+    delete waiting[info.userId];
     leaveResults.reject(new Error(info.error));
   });
 }
@@ -152,39 +150,56 @@ async function createGame(hostId, gameType, settings) {
   });
 }
 
-async function leaveGame(userId, expectedGameId) {
-  const gameId = await redis.inGame(userId);
-  if (!gameId || (expectedGameId != null && gameId !== expectedGameId)) return;
-
-  const port = await redis.getGamePort(gameId);
-  if (!port) return redis.leaveGame(userId, gameId);
-
-  // A late acknowledgement must never settle another leave or cancellation.
-  const socket = servers[port];
-  // Older workers still running games during a rollout echo the account ID.
-  const requestId = socket.legacyLeave ? userId : `leave:${shortid.generate()}`;
-  if (waiting[requestId]) throw new Error("Game request already pending.");
-  return new Promise((resolve, reject) => {
-    const finish = (error) => {
-      delete waiting[requestId];
-      clearTimeout(timeout);
-      if (error) reject(error);
-      else resolve();
-    };
-    const timeout = setTimeout(
-      () => finish(new Error("Timeout leaving game on game server")),
-      10000
-    );
-    waiting[requestId] = { resolve: () => finish(), reject: finish };
+async function leaveGame(userId) {
+  return new Promise(async (res, rej) => {
     try {
-      socket.send("leaveGame", {
-        requestId,
-        userId,
-        gameId,
-        key: process.env.LOAD_BALANCER_KEY,
-      });
-    } catch (error) {
-      finish(error);
+      const gameId = await redis.inGame(userId);
+
+      if (!gameId) {
+        res();
+        return;
+      }
+
+      const port = await redis.getGamePort(gameId);
+
+      if (!port) {
+        await redis.leaveGame(userId);
+        res();
+        return;
+      }
+
+      waiting[userId] = {
+        resolve: res,
+        reject: rej,
+      };
+
+      const leaveRequest = waiting[userId];
+      const timeout = setTimeout(() => {
+        if (waiting[userId] !== leaveRequest) return;
+        delete waiting[userId];
+        rej(new Error("Timeout leaving game on game server"));
+      }, 10000);
+      leaveRequest.resolve = () => {
+        clearTimeout(timeout);
+        res();
+      };
+      leaveRequest.reject = (error) => {
+        clearTimeout(timeout);
+        rej(error);
+      };
+
+      try {
+        servers[port].send("leaveGame", {
+          userId: userId,
+          key: process.env.LOAD_BALANCER_KEY,
+        });
+      } catch (e) {
+        delete waiting[userId];
+        leaveRequest.reject(e);
+      }
+    } catch (e) {
+      logger.error(e);
+      rej(e);
     }
   });
 }

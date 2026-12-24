@@ -964,20 +964,6 @@ async function inGame(userId) {
   return gameId || false;
 }
 
-// The account can keep its seat for postgame chat after play has ended.
-async function getActiveGameId(userId) {
-  const gameId = await inGame(userId);
-  if (!gameId) return null;
-
-  const [status, state] = await client.mgetAsync([
-    `game:${gameId}:status`,
-    `game:${gameId}:gameState`,
-  ]);
-  return (status === "Open" || status === "In Progress") && state !== "Postgame"
-    ? gameId
-    : null;
-}
-
 async function hostingScheduled(userId) {
   const gameId = await client.getAsync(`user:${userId}:scheduled`);
   return gameId || false;
@@ -1363,8 +1349,27 @@ async function joinGame(userId, gameId, ranked, competitive) {
   await client.saddAsync(`game:${gameId}:players`, userId);
   await client.setAsync(`user:${userId}:game`, gameId);
 
-  if (ranked || competitive) {
-    const ban = new models.Ban({
+  if (ranked) {
+    var ban = new models.Ban({
+      id: shortid.generate(),
+      userId,
+      modId: null,
+      expires: 0,
+      permissions: [
+        "createThread",
+        "postReply",
+        "editPost",
+        "publicChat",
+        "privateChat",
+      ],
+      type: "gameAuto",
+      auto: true,
+    });
+    await ban.save();
+  }
+
+  if (competitive) {
+    var ban = new models.Ban({
       id: shortid.generate(),
       userId,
       modId: null,
@@ -1520,10 +1525,6 @@ async function setSpectatorCount(gameId, spectatorCount) {
 
 async function setGameState(gameId, gameState) {
   await client.setAsync(`game:${gameId}:gameState`, gameState);
-}
-
-async function getGameState(gameId) {
-  return await client.getAsync(`game:${gameId}:gameState`);
 }
 
 async function setWinnersInfo(gameId, winnersInfo) {
@@ -1781,7 +1782,6 @@ module.exports = {
   hasPendingCompetitiveResults,
   gameExists,
   inGame,
-  getActiveGameId,
   hostingScheduled,
   getCreatingGame,
   getSetCreatingGame,
@@ -1819,7 +1819,6 @@ module.exports = {
   breakGame,
   setSpectatorCount,
   setGameState,
-  getGameState,
   setWinnersInfo,
   gameWebhookPublished,
   registerGameServer,

@@ -4,15 +4,12 @@ import React, {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from "react";
 import axios from "axios";
 import { useLocation } from "react-router-dom";
 
 import { UserContext } from "../../Contexts";
-import { LatestRequest } from "../../lib/latestRequest";
-import { useVisiblePolling } from "../../hooks/useVisiblePolling";
 import {
   isGamePath,
   loadDmWindowState,
@@ -20,7 +17,6 @@ import {
 } from "../../utils/dmWindow";
 
 const POLL_MS = 15 * 1000;
-const UNLOCKED = { locked: false };
 
 const noop = () => {};
 export const DmWindowContext = createContext({
@@ -59,12 +55,8 @@ export function DmWindowProvider({ children }) {
   const user = useContext(UserContext);
   const location = useLocation();
   const [state, setState] = useState(() => loadDmWindowState(sessionStore()));
-  const userId = user.loggedIn ? user.id : null;
-  const [snapshot, setSnapshot] = useState(null);
-  const requests = useRef(new LatestRequest());
-  const currentSnapshot = userId && snapshot?.userId === userId ? snapshot : null;
-  const access = currentSnapshot?.access || UNLOCKED;
-  const polledUnread = currentSnapshot?.unread || 0;
+  const [access, setAccess] = useState({ locked: false });
+  const [polledUnread, setPolledUnread] = useState(0);
   // While the window is mounted its socket gives the live count.
   const [liveUnread, setLiveUnread] = useState(null);
 
@@ -73,31 +65,34 @@ export function DmWindowProvider({ children }) {
   }, [state]);
 
   const refreshAccess = useCallback(() => {
-    if (!userId) return;
-    const request = requests.current.begin();
+    if (!user.loggedIn) return;
     axios
-      .get("/api/chat/dmAccess", { signal: request.signal, timeout: 10000 })
+      .get("/api/chat/dmAccess")
       .then((res) => {
-        if (!request.isCurrent()) return;
         const data = res.data || {};
-        setSnapshot({
-          userId,
-          access: { locked: !!data.locked, message: data.message, gameId: data.gameId },
-          unread: Number(data.unreadChannels) || 0,
+        setAccess({
+          locked: !!data.locked,
+          message: data.message,
+          gameId: data.gameId,
         });
+        setPolledUnread(Number(data.unreadChannels) || 0);
       })
       .catch(() => {});
-  }, [userId]);
+  }, [user.loggedIn]);
+
+  // Re-check on login, on page changes (entering or leaving a game) and on a
+  // timer (deaths and game starts happen without a page change).
+  useEffect(() => {
+    if (!user.loggedIn) return undefined;
+    refreshAccess();
+    const id = setInterval(refreshAccess, POLL_MS);
+    return () => clearInterval(id);
+  }, [user.loggedIn, user.inGame, refreshAccess]);
 
   const onGamePage = isGamePath(location.pathname);
-  // Starting a game, dying or reviving can change access without a seat change.
-  useVisiblePolling(refreshAccess, POLL_MS, userId);
   useEffect(() => {
-    if (!userId) return;
-    const accessRequests = requests.current;
-    if (document.visibilityState === "visible") refreshAccess();
-    return () => accessRequests.invalidate();
-  }, [userId, user.inGame, onGamePage, refreshAccess]);
+    if (!onGamePage) refreshAccess();
+  }, [onGamePage]);
 
   const toggle = useCallback(() => {
     setState((s) =>

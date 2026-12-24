@@ -128,7 +128,7 @@ router.get("/info", async function (req, res) {
     // than as four sequential round trips — this endpoint gates the client's
     // first render, so its latency lands directly on page load time.
     const [inGame, userPerms, isDonor, userDb] = await Promise.all([
-      redis.getActiveGameId(user.id),
+      redis.inGame(user.id),
       redis.getUserPermissions(userId),
       redis.userInDonorGroup(userId),
       // Coin balance comes straight from the database to guarantee consistency
@@ -140,7 +140,7 @@ router.get("/info", async function (req, res) {
 
     const perms = userPerms || {};
     user.csrf = req.session.user.csrf;
-    user.inGame = inGame || false;
+    user.inGame = inGame;
     user.rank = String(perms.rank || 0);
     user.perms = perms.perms || {};
     user.isDonor = isDonor;

@@ -453,7 +453,6 @@ export function ConversationView(props) {
     setTextInput,
     onSend,
     sendError,
-    sendDisabledReason,
     clearSendError,
     messageListRef,
     onMessagesScroll,
@@ -547,7 +546,7 @@ export function ConversationView(props) {
           );
         })}
       </Box>
-      {(sendDisabledReason || sendError) && <InlineError text={sendDisabledReason || sendError} />}
+      {sendError && <InlineError text={sendError} />}
       <Box sx={{ px: 1.5, py: 1, borderTop: `1px solid ${theme.palette.divider}` }}>
         <Stack
           direction="row"
@@ -568,7 +567,7 @@ export function ConversationView(props) {
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                 if (!sendDisabledReason) onSend(textInput);
+                onSend(textInput);
               }
             }}
             placeholder="Start a new message"
@@ -608,7 +607,7 @@ export function ConversationView(props) {
             color="primary"
             aria-label="Send"
             data-testid="dm-send"
-             disabled={!loaded || Boolean(sendDisabledReason) || !textInput.trim().length}
+            disabled={!loaded || !textInput.trim().length}
             onClick={() => onSend(textInput)}
           >
             <i className="fas fa-paper-plane" style={{ fontSize: 14 }} />

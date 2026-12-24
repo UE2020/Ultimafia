@@ -202,7 +202,6 @@ export default function HostGameDialogue({ open, setOpen, setup, preSelectedDeck
         // visible over the game even while the lobby it lives in is frozen.
         if (current) setOpen(false);
         user.refreshGameMembership();
-        user.refreshHearts();
         if (current) navigate(`/game/${res.data}`);
       })
       .catch((error) => {

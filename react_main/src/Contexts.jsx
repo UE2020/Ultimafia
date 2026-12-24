@@ -18,7 +18,6 @@ import { getIconFilter } from "utilsFolder/iconFilter";
 import { generateContrastLookup, autoContrastColor } from "utilsFolder/autoContrast";
 import { getSiteTheme } from "./constants/themes";
 import { resolveFontFamilySetting } from "./constants/fontFamilies";
-import { useVisiblePolling } from "./hooks/useVisiblePolling";
 
 export const UserContext = React.createContext();
 export const SiteInfoContext = React.createContext();
@@ -40,11 +39,7 @@ export function UserProvider({
   const siteInfo = useContext(SiteInfoContext);
   const theme = useTheme();
   const [inGame, setInGameState] = useState(null);
-  // Profile/settings writes can replace the user record with an older copy.
-  const [permissions, setPermissions] = useState(null);
   const membershipRequestRef = useRef(0);
-  const membershipFlightRef = useRef(null);
-  const permissionsAcceptedRef = useRef(0);
   const heartRequestRef = useRef(0);
   const heartAcceptedRef = useRef({ userId: null, request: 0 });
   const sessionRequestRef = useRef(0);
@@ -61,8 +56,6 @@ export function UserProvider({
   const setInGame = useCallback((value) => {
     // A lifecycle event supersedes any membership lookup already in flight.
     membershipRequestRef.current += 1;
-    membershipFlightRef.current?.abort();
-    membershipFlightRef.current = null;
     setInGameState(value);
   }, []);
   const [dpiCorrection, setDpiCorrection] = useState(undefined);
@@ -79,14 +72,12 @@ export function UserProvider({
 
   const userIdRef = useRef(user.id);
   userIdRef.current = user.id;
-  const perms = permissions && permissions.userId === user.id ? permissions.perms : user.perms;
 
   const clear = useCallback((guestSignupsEnabled) => {
     sessionRequestRef.current += 1;
     heartRequestRef.current += 1;
     cancelHeartRefresh();
     setInGame(null);
-    setPermissions(null);
     setUser((current) => ({
       loggedIn: false,
       loaded: true,
@@ -134,7 +125,7 @@ export function UserProvider({
   }
 
   user.gamesPlayed = user.gamesPlayed || 0;
-  user.canPlayRanked = !!perms?.playRanked;
+  user.canPlayRanked = !!(user.perms && user.perms.playRanked);
 
   const autoContrastEnabled = user && user.settings && user.settings.minimumContrast !== undefined && user.settings.minimumContrast !== "none";
   const minimumContrast = !autoContrastEnabled ? 0 : Math.max(0, Number.parseFloat(user.settings.minimumContrast));
@@ -217,44 +208,20 @@ export function UserProvider({
     }
   }, [applyHeartInfo, cancelHeartRefresh]);
 
-  const refreshGameMembership = useCallback(async (background = false) => {
-    const userId = userIdRef.current;
-    if (!userId || (background && membershipFlightRef.current)) return;
-
-    membershipFlightRef.current?.abort();
-    const controller = new AbortController();
-    membershipFlightRef.current = controller;
+  // Query actual membership after a socket join/reconnect. Watching a game is
+  // not the same as being seated in it, so do not infer this from the route.
+  const refreshGameMembership = useCallback(async () => {
     const request = ++membershipRequestRef.current;
-    const sessionRequest = sessionRequestRef.current;
+    refreshHearts();
     try {
-      const { data } = await axios.get("/api/game/membership", {
-        signal: controller.signal,
-        timeout: 8000,
-      });
-      if (request === membershipRequestRef.current &&
-          sessionRequest === sessionRequestRef.current && userId === userIdRef.current) {
-        setInGameState(data.userId === userId ? data.gameId || null : null);
-        if (data.userId === userId && data.perms) {
-          // Ranked/competitive seat changes also change posting permissions.
-          permissionsAcceptedRef.current = request;
-          setPermissions(current => {
-            if (sessionRequest !== sessionRequestRef.current || userIdRef.current !== userId) return current;
-            const entries = Object.entries(data.perms);
-            if (current?.userId === userId &&
-                entries.length === Object.keys(current.perms).length &&
-                entries.every(([permission, granted]) => current.perms[permission] === granted)) {
-              return current;
-            }
-            return { userId, perms: data.perms };
-          });
-        }
+      const { data } = await axios.get("/api/user/info");
+      if (request === membershipRequestRef.current) {
+        setInGameState(data.id ? data.inGame || null : null);
       }
     } catch (_) {
       // A failed lookup is not evidence that the player left their game.
-    } finally {
-      if (membershipFlightRef.current === controller) membershipFlightRef.current = null;
     }
-  }, []);
+  }, [refreshHearts]);
 
   // Re-fetches the session and rebuilds the user. Used after signing in so the
   // document does not have to be reloaded.
@@ -266,7 +233,6 @@ export function UserProvider({
       .get("/api/user/info")
       .then((res) => {
         if (sessionRequest !== sessionRequestRef.current) return;
-        const accountChanged = res.data.id !== userIdRef.current;
         if (res.data.id) {
           setCaptchaVisible(false);
 
@@ -276,20 +242,18 @@ export function UserProvider({
           res.data.loggedIn = true;
           res.data.loaded = true;
           res.data.rank = Number(res.data.rank);
-          if (accountChanged || permissionsAcceptedRef.current <= membershipRequest) {
-            setPermissions({ userId: res.data.id, perms: res.data.perms || {} });
-          }
           setUser(current => {
             if (sessionRequest !== sessionRequestRef.current) return current;
-            if (current.id !== res.data.id) return res.data;
             const accepted = heartAcceptedRef.current;
-            // Preserve newer successful snapshots; their updaters are already queued.
-            return {
-              ...res.data,
-              goldHearts: accepted.userId === res.data.id && accepted.request > heartRequest
-                ? current.goldHearts
-                : res.data.goldHearts,
-            };
+            if (current.id === res.data.id && accepted.userId === res.data.id && accepted.request > heartRequest) {
+              // Preserve a newer successful snapshot, not merely a request that
+              // started later and may have failed. Its updater is already queued.
+              return {
+                ...res.data,
+                goldHearts: current.goldHearts,
+              };
+            }
+            return res.data;
           });
 
           var referrer = window.localStorage.getItem("referrer");
@@ -320,8 +284,8 @@ export function UserProvider({
           );
         }
 
-        if (res.data.id && (accountChanged || membershipRequest === membershipRequestRef.current)) {
-          setInGame(res.data.inGame || null);
+        if (membershipRequest === membershipRequestRef.current) {
+          setInGameState(res.data.id ? res.data.inGame || null : null);
         }
 
         setUserLoading(false);
@@ -338,7 +302,6 @@ export function UserProvider({
 
   const userVal = {
     ...user,
-    perms,
     contrastLookup: contrastLookup,
     autoContrastColor: _autoContrastColor,
     state: user,
@@ -365,22 +328,24 @@ export function UserProvider({
     };
   }, [refreshUser]);
 
-  // Other tabs and devices can change membership without using this game's socket.
-  const pollGameMembership = useCallback(() => refreshGameMembership(true), [refreshGameMembership]);
-  useVisiblePolling(pollGameMembership, 10000, user.id);
-
-  // Server-side refunds, refills and other tabs can change balances between game events.
-  const pollHearts = useCallback(() => refreshHearts(false), [refreshHearts]);
-  useVisiblePolling(pollHearts, 60000, user.id);
   useEffect(() => {
     if (!user.id) return;
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") refreshHearts(false);
+    };
+    // Server-side refunds, scheduled refills and another tab can change the
+    // balance without a game event. Also reconcile delayed postgame persistence.
+    const interval = setInterval(refreshWhenVisible, 60000);
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      membershipFlightRef.current?.abort();
-      membershipFlightRef.current = null;
+      clearInterval(interval);
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       heartRequestRef.current += 1;
       cancelHeartRefresh();
     };
-  }, [user.id, cancelHeartRefresh]);
+  }, [user.id, refreshHearts, cancelHeartRefresh]);
 
   const fontSize =
     (user.settings &&
